@@ -12,8 +12,8 @@ installerer og oppdaterer resten. Du kan også hente hver app for seg under.
 | Skjold Torget | [Last ned](../../releases/tag/torget) | – |
 | Skjold | [Last ned](../../releases/tag/skjold) | TestFlight |
 | Musikk | [Last ned](../../releases/tag/musikk) | TestFlight |
-| Media | [Last ned](../../releases/tag/media) | – |
-| Media for TV | [Last ned](../../releases/tag/media-tv) | – |
+| Media | [Last ned](../../releases/tag/media) | TestFlight |
+| Media for TV | [Last ned](../../releases/tag/media-tv) | TestFlight (Apple TV) |
 | Bilder | [Last ned](../../releases/tag/bilder) | TestFlight |
 | Drive | [Last ned](../../releases/tag/drive) | TestFlight |
 | Dokument | [Last ned](../../releases/tag/dokument) | TestFlight |
