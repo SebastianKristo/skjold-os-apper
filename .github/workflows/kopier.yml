@@ -1,0 +1,37 @@
+# Henter de ferdige appene fra skjold hit, to ganger i døgnet og når du starter den selv
+# (Actions → «Kopier appene» → Run workflow). Bygger ingenting og trenger ingen nøkler.
+name: Kopier appene
+
+on:
+  push:
+    branches: [main]
+    paths: ['kopier.mjs', 'kopier.test.mjs', 'utelat.json', '.github/workflows/kopier.yml']
+  schedule:
+    - cron: '53 5,17 * * *'
+  workflow_dispatch:
+    inputs:
+      app:
+        description: 'Navnet på én app, eller alle'
+        default: alle
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kopier
+
+jobs:
+  kopier:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test kopier.test.mjs
+      - name: Kopier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ inputs.app || 'alle' }}
+        run: node kopier.mjs "$APP"
