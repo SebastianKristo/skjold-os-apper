@@ -1,4 +1,4 @@
-# Henter de ferdige appene fra skjold hit, to ganger i døgnet og når du starter den selv
+# Henter de ferdige appene fra skjold hit, tre ganger i timen og når du starter den selv
 # (Actions → «Kopier appene» → Run workflow). Bygger ingenting og trenger ingen nøkler.
 name: Kopier appene
 
@@ -7,7 +7,7 @@ on:
     branches: [main]
     paths: ['kopier.mjs', 'kopier.test.mjs', 'utelat.json', '.github/workflows/kopier.yml']
   schedule:
-    - cron: '53 5,17 * * *'
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
     inputs:
       app:
@@ -16,6 +16,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # bare for det siste steget
 
 concurrency:
   group: kopier
@@ -35,3 +36,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APP: ${{ inputs.app || 'alle' }}
         run: node kopier.mjs "$APP"
+      # GitHub slår av tidsplanen i et åpent repo uten endringer på 60 dager. Dette holder den på.
+      - name: Hold tidsplanen på
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/kopier.yml/enable"

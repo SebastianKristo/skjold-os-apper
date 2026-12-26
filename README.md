@@ -31,11 +31,12 @@ installerer og oppdaterer resten. Du kan også hente hver app for seg under.
 
 ## Slik virker det
 
-Appene bygges og signeres i `SebastianKristo/skjold`. `kopier.mjs` henter de ferdige filene hit to ganger i døgnet,
+Appene bygges og signeres i `SebastianKristo/skjold`. `kopier.mjs` henter de ferdige filene hit tre ganger i timen,
 kontrollerer sjekksummen og legger hver app i sin egen utgivelse. Filene er identiske, så en app som er installert fra
 før, kan oppdateres herfra. Katalogen Torget leser, ligger som `katalog.json` i utgivelsen `torget`.
 
 - **Hente med en gang:** Actions → «Kopier appene» → Run workflow.
-- **Holde en app utenfor:** legg den i `utelat.json` med en grunn.
+- **La være å kopiere en app:** legg den i `utelat.json` med en grunn. Den blir med i katalogen, men lastes ned fra
+  `skjold`.
 
-Torget på telefonen leser fortsatt katalogen i `skjold`. Tidligere utgaver ligger også der.
+Går en kopiering galt, peker katalogen til `skjold` for den appen til neste kjøring. Tidligere utgaver ligger i `skjold`.

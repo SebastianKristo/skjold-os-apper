@@ -16,9 +16,17 @@ const TORGET = 'torget';   // utgivelsen med Torget, katalog.json og ikonene
 
 export const filnavn = adresse => decodeURIComponent(new URL(adresse).pathname.split('/').pop());
 
+const gyldig = a => !a.kommer && a.apk?.startsWith(KILDE) && /^[a-f0-9]{64}$/.test(a.sha256 || '') && /^[a-z0-9-]+$/.test(a.id);
+
 /** Appene som skal hit: har APK fra skjold, gyldig sjekksum og er ikke utelatt. */
-export const velg = (apper, utelat) => apper.filter(a =>
-  !utelat[a.id] && !a.kommer && a.apk?.startsWith(KILDE) && /^[a-f0-9]{64}$/.test(a.sha256 || '') && /^[a-z0-9-]+$/.test(a.id));
+export const velg = (apper, utelat) => apper.filter(a => gyldig(a) && !utelat[a.id]);
+
+/** Hele katalogen, i samme rekkefølge som i skjold. Apper som ikke ligger her, peker fortsatt til skjold. */
+export const settSammen = (apper, her, repo) => apper.filter(gyldig).map(a => {
+  if (her.has(a.id)) return flytt(a, repo);
+  const { kilde, ...rest } = a;
+  return rest;
+});
 
 /** Samme oppføring, men med APK, ikon og side herfra. Tidligere utgaver ligger fortsatt i arkivet til skjold. */
 export function flytt(app, repo) {
@@ -49,64 +57,81 @@ async function sjekksum(fil) {
 async function kjør(bare) {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo) throw new Error('GITHUB_REPOSITORY mangler');
-  const gh = (...a) => execFileSync('gh', [...a, '--repo', repo], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const finnes = merke => { try { return JSON.parse(gh('release', 'view', merke, '--json', 'assets')).assets.map(a => a.name); } catch { return null; } };
+  const gh = (...a) => execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const utgivelse = (...a) => gh('release', ...a, '--repo', repo);
+  // Filene i en utgivelse med sjekksum, eller null hvis utgivelsen ikke finnes. Andre feil stopper kjøringen.
+  const filer = merke => {
+    try {
+      return new Map(JSON.parse(gh('api', `repos/${repo}/releases/tags/${merke}`)).assets.map(a => [a.name, a.digest]));
+    } catch (e) { if (/HTTP 404/.test(e.stderr || '')) return null; throw e; }
+  };
   const linje = t => { console.log(t); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- ${t}\n`); };
 
   const utelat = JSON.parse(readFileSync(new URL('utelat.json', import.meta.url), 'utf8'));
   const mappe = mkdtempSync(join(tmpdir(), 'apper-'));
-  const kilde = await (await fetch(KILDE + 'butikk-latest/katalog.json')).json();
+  const kildefil = join(mappe, 'kilde.json');
+  await hent(KILDE + 'butikk-latest/katalog.json', kildefil);
+  const kilde = JSON.parse(readFileSync(kildefil, 'utf8'));
   const apper = velg(kilde.apper, utelat);
+  if (!apper.some(a => a.id === TORGET)) throw new Error('Torget mangler i katalogen til skjold');
   if (bare && !apper.some(a => a.id === bare)) throw new Error(`Ukjent app: ${bare}`);
 
-  // Det som alt ligger her, fra forrige kjøring.
-  let før = {};
-  try {
-    gh('release', 'download', TORGET, '--pattern', 'katalog.json', '--dir', mappe);
-    før = Object.fromEntries(JSON.parse(readFileSync(join(mappe, 'katalog.json'), 'utf8')).apper.map(a => [a.id, a]));
-  } catch { /* første gang */ }
+  // Hvilke apper som alt ligger her i riktig utgave.
+  const før = new Map(apper.map(a => [a.id, filer(a.id)]));
+  const her = new Set(apper.filter(a => før.get(a.id)?.get(filnavn(a.apk)) === `sha256:${a.sha256}`).map(a => a.id));
 
-  const ut = [];
-  let feil = 0;
-  for (const app of apper) {
-    const navn = filnavn(app.apk), ny = flytt(app, repo), filer = finnes(app.id);
-    const har = filer?.includes(navn) && før[app.id]?.sha256 === app.sha256;
-    if (har || (bare && bare !== app.id)) {
-      if (har) { ut.push(ny); linje(`${app.navn} ${app.versjon}: uendret`); }
-      else if (filer?.includes(navn) && før[app.id]) ut.push(flytt({ ...før[app.id], apk: app.apk, ikon: app.ikon }, repo));
-      continue;
+  const katalog = join(mappe, 'katalog.json');
+  let sist = '';
+  try {
+    utgivelse('download', TORGET, '--pattern', 'katalog.json', '--dir', mappe);
+    sist = JSON.stringify(JSON.parse(readFileSync(katalog, 'utf8')).apper);
+  } catch { /* første gang */ }
+  const publiser = () => {
+    const ut = settSammen(kilde.apper, her, repo);
+    if (JSON.stringify(ut) === sist) return;
+    writeFileSync(katalog, JSON.stringify({ format: 1, laget: new Date().toISOString(), repo, apper: ut }, null, 1) + '\n');
+    utgivelse('upload', TORGET, katalog, '--clobber');
+    sist = JSON.stringify(ut);
+  };
+
+  // Ikonene først, så katalogen aldri peker på et ikon som mangler.
+  const ikoner = async () => {
+    const har = filer(TORGET);
+    for (const i of new Set(apper.filter(a => a.ikon?.startsWith(KILDE)).map(a => a.ikon))) {
+      const f = join(mappe, filnavn(i));
+      await hent(i, f);
+      if (har?.get(filnavn(i)) !== `sha256:${await sjekksum(f)}`) utgivelse('upload', TORGET, f, '--clobber');
     }
-    const fil = join(mappe, navn);
+  };
+
+  let feil = 0;
+  if (før.get(TORGET)) await ikoner();
+  // Mens en app byttes ut, peker katalogen til skjold for den. Slik stemmer sjekksummen hele tiden.
+  if (før.get(TORGET)) publiser();
+  for (const app of apper) {
+    if (her.has(app.id)) { linje(`${app.navn} ${app.versjon}: uendret`); continue; }
+    if (bare && bare !== app.id) continue;
+    const navn = filnavn(app.apk), fil = join(mappe, navn);
     try {
       await hent(app.apk, fil);
-      const sum = await sjekksum(fil);
-      if (sum !== app.sha256) throw new Error('sjekksummen stemmer ikke');
+      if (await sjekksum(fil) !== app.sha256) throw new Error('sjekksummen stemmer ikke');
       const tittel = `${app.navn} ${app.versjon}`;
       const tekst = join(mappe, 'tekst.md');
       writeFileSync(tekst, `${app.beskrivelse}\n\n${app.endringer ? `**Nytt:** ${app.endringer}\n\n` : ''}Android. Last ned \`${navn}\`, eller installer fra Skjold Torget.\n\nSHA-256: \`${app.sha256}\`\n`);
       const nyest = `--latest=${app.id === TORGET}`;
-      if (filer) gh('release', 'edit', app.id, '--title', tittel, '--notes-file', tekst, nyest);
-      else gh('release', 'create', app.id, '--title', tittel, '--notes-file', tekst, nyest);
-      gh('release', 'upload', app.id, fil, '--clobber');
-      ut.push(ny);
+      utgivelse(før.get(app.id) ? 'edit' : 'create', app.id, '--title', tittel, '--notes-file', tekst, nyest);
+      utgivelse('upload', app.id, fil, '--clobber');
+      her.add(app.id);
+      if (app.id === TORGET && !før.get(TORGET)) await ikoner();
+      publiser();
       linje(`${tittel}: kopiert`);
     } catch (e) {
       feil++;
-      linje(`${app.navn} ${app.versjon}: FEIL, ${e.stderr || e.message}`);
-      // Den forrige utgaven kan ha blitt erstattet, så appen tas ikke med før neste vellykkede kjøring.
+      linje(`${app.navn} ${app.versjon}: FEIL, katalogen peker til skjold. ${e.stderr || e.message}`);
     } finally { rmSync(fil, { force: true }); }
   }
-
-  const ikoner = [...new Set(kilde.apper.filter(a => ut.some(u => u.id === a.id) && a.ikon?.startsWith(KILDE)).map(a => a.ikon))];
-  const filer = [];
-  for (const i of ikoner) { const f = join(mappe, filnavn(i)); await hent(i, f); filer.push(f); }
-  const katalog = join(mappe, 'katalog.json');
-  writeFileSync(katalog, JSON.stringify({ format: 1, laget: new Date().toISOString(), repo, apper: ut }, null, 1) + '\n');
-  if (!finnes(TORGET)) throw new Error('Utgivelsen for Torget mangler');
-  gh('release', 'upload', TORGET, ...filer, '--clobber');
-  gh('release', 'upload', TORGET, katalog, '--clobber');
-  for (const [id, grunn] of Object.entries(utelat)) linje(`${id}: ikke med, ${grunn}`);
-  linje(`Katalogen har ${ut.length} apper`);
+  for (const [id, grunn] of Object.entries(utelat)) linje(`${id}: ikke kopiert (${grunn}), katalogen peker til skjold`);
+  linje(`Katalogen har ${JSON.parse(sist).length} apper`);
   rmSync(mappe, { recursive: true, force: true });
   if (feil) process.exitCode = 1;
 }
